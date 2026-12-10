@@ -200,6 +200,9 @@
     </div>
 
     <script>
+        // உங்கள் Google Sheet CSV Link இணைக்கப்பட்டுள்ளது
+        const SHEET_CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTbnzWtYF9SpQF2VFVLdZfYzPfpMZkvQDbizKlUE_yy5ceDPgNV7eaylP4odrYDTmeBcUxpbmpupyN6/pub?output=csv";
+
         const videoList = ['video1.mp4', 'video2.mp4', 'video3.mp4'];
         let videoIndex = 0;
         const promoVideo = document.getElementById('promoVideo');
@@ -221,31 +224,110 @@
         }
 
         promoVideo.addEventListener('ended', playNextVideo);
-
         promoVideo.addEventListener('error', function() {
             setTimeout(playNextVideo, 3000);
         });
 
         window.addEventListener('load', function() {
             playNextVideo();
+            fetchScheduleFromSheet();
         });
 
         // ஹால்களுக்கான திசைச் குறியீடுகள் (Icons Map)
         const hallIcons = {
-            'Hall 1': '👈 HALL 1',
-            'Hall 2': 'HALL 2 👉',
-            'Hall 3': 'HALL 3 👉',
-            'Hall 5': '🫵 HALL 5'
+            'hall 1': '👈 HALL 1',
+            'hall 2': 'HALL 2 👉',
+            'hall 3': 'HALL 3 👉',
+            'hall 5': '🫵 HALL 5'
         };
 
-        // புதுப்பிக்கப்பட்ட நேர அட்டவணை (New Schedules)
-        const schedules = [
-            { hour: 11, minute: 45, duration: 20, halls: ['Hall 2', 'Hall 3', 'Hall 5'] },
-            { hour: 14, minute: 45, duration: 20, halls: ['Hall 2', 'Hall 3', 'Hall 5'] },
-            { hour: 17, minute: 45, duration: 20, halls: ['Hall 2', 'Hall 3', 'Hall 5'] },
-            { hour: 20, minute: 45, duration: 20, halls: ['Hall 2', 'Hall 5'] },
-            { hour: 21, minute: 0,  duration: 20, halls: ['Hall 3'] }
-        ];
+        let schedules = [];
+
+        // "11.45am" அல்லது "02:45 PM" போன்ற நேரத்தை 24-மணி நேரமாக மாற்றும் பகுதி
+        function parseTimeString(timeStr) {
+            if (!timeStr) return null;
+            const clean = timeStr.trim().toLowerCase().replace('.', ':');
+            const match = clean.match(/^(\d{1,2}):(\d{2})\s*(am|pm)?$/);
+            if (!match) return null;
+
+            let hour = parseInt(match[1], 10);
+            const minute = parseInt(match[2], 10);
+            const period = match[3];
+
+            if (period === 'pm' && hour < 12) hour += 12;
+            if (period === 'am' && hour === 12) hour = 0;
+
+            return { hour, minute };
+        }
+
+        // CSV வரியை சரியாகப் பிரிக்கும் பகுதி
+        function parseCSVRow(row) {
+            const result = [];
+            let current = '';
+            let inQuotes = false;
+            for (let i = 0; i < row.length; i++) {
+                const char = row[i];
+                if (char === '"') {
+                    inQuotes = !inQuotes;
+                } else if (char === ',' && !inQuotes) {
+                    result.push(current.trim());
+                    current = '';
+                } else {
+                    current += char;
+                }
+            }
+            result.push(current.trim());
+            return result;
+        }
+
+        // Google Sheet-லிருந்து நேரங்களை எடுக்கும் Function
+        async function fetchScheduleFromSheet() {
+            if (!SHEET_CSV_URL) return;
+
+            try {
+                const response = await fetch(SHEET_CSV_URL + "&t=" + new Date().getTime());
+                const csvText = await response.text();
+                const lines = csvText.split(/\r?\n/);
+
+                const newSchedules = [];
+
+                for (let i = 1; i < lines.length; i++) {
+                    if (!lines[i].trim()) continue;
+                    const cols = parseCSVRow(lines[i]);
+                    
+                    const timeObj = parseTimeString(cols[0]);
+                    const hallsRaw = cols[1];
+                    const durationVal = parseInt(cols[2], 10) || 20;
+
+                    if (timeObj && hallsRaw) {
+                        const hallArray = hallsRaw.split(',').map(h => h.trim()).filter(h => h !== '');
+                        if (hallArray.length > 0) {
+                            newSchedules.push({
+                                hour: timeObj.hour,
+                                minute: timeObj.minute,
+                                duration: durationVal,
+                                halls: hallArray
+                            });
+                        }
+                    }
+                }
+
+                if (newSchedules.length > 0) {
+                    schedules = newSchedules;
+                    localStorage.setItem('cachedSchedules', JSON.stringify(schedules));
+                    updateDisplay();
+                }
+            } catch (error) {
+                console.log("Sheet Fetch Error:", error);
+                const cached = localStorage.getItem('cachedSchedules');
+                if (cached && schedules.length === 0) {
+                    schedules = JSON.parse(cached);
+                }
+            }
+        }
+
+        // ஒவ்வொரு 1 நிமிடத்திற்கும் Google Sheet-ஐ சரிபார்க்கும்
+        setInterval(fetchScheduleFromSheet, 60000);
 
         function updateDisplay() {
             const now = new Date();
@@ -260,7 +342,13 @@
             let isUpcomingActive = false;
 
             schedules.forEach(schedule => {
-                const showTotalMinutes = (schedule.hour * 60) + schedule.minute;
+                let showTotalMinutes = (schedule.hour * 60) + schedule.minute;
+
+                // நள்ளிரவு 12:00 AM - 02:00 AM காட்சி கணக்கீடு
+                if (schedule.hour < 3 && currentHour >= 21) {
+                    showTotalMinutes += 24 * 60;
+                }
+
                 const endTotalMinutes = showTotalMinutes + schedule.duration;
                 const upcomingStartMinutes = showTotalMinutes - 10; 
 
@@ -293,8 +381,8 @@
                 uniqueHalls.forEach(hall => {
                     const hallDiv = document.createElement('div');
                     hallDiv.className = 'hall';
-                    // திசைச் குறியீட்டுடன் ஹால் பெயர் அமைத்தல்
-                    hallDiv.innerText = hallIcons[hall] || hall.toUpperCase();
+                    const lookupKey = hall.toLowerCase().trim();
+                    hallDiv.innerText = hallIcons[lookupKey] || hall.toUpperCase();
                     hallList.appendChild(hallDiv);
                 });
             } else if (isUpcomingActive) {
